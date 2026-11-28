@@ -3,12 +3,18 @@
 Creates a new chapter repository from this template when someone fills in the **New chapter repository** issue form.
 
 ```
-Issue form ──► maintainer adds `create-repo` label ──► create-chapter-repo.yml
-                                                         ├─ generate.py renders files from the form
-                                                         ├─ runs the validate.yml folder check on them
-                                                         ├─ gh repo create + git push (REPO_CREATOR_TOKEN)
-                                                         └─ comments the result on the issue (closes it on success)
+Issue form submitted ──► authorize job
+                           ├─ opened/edited by a user with write+ access ──► create job
+                           ├─ anyone else ──► "a maintainer will review" comment; waits
+                           └─ maintainer adds `create-repo` label ──────────► create job
+create job:
+  ├─ generate.py renders files from the form (downloads uploads)
+  ├─ runs the validate.yml folder check on them
+  ├─ gh repo create + git push (REPO_CREATOR_TOKEN)
+  └─ comments the result on the issue (closes it on success)
 ```
+
+Each new issue also produces one **skipped** run in the Actions tab. The form's `new-repo-request` label fires a `labeled` event, which the workflow ignores. This is expected.
 
 ## What the new repository contains
 
@@ -69,9 +75,12 @@ The generator's own files (this folder, the issue form, and `create-chapter-repo
 ## Usage
 
 1. Open **Issues → New issue → New chapter repository** and fill in the form.
-2. A maintainer reviews the issue and adds the `create-repo` label.
-   - Only users with triage access or higher can add labels, which keeps the token from being used by anyone who can open an issue.
-3. The workflow comments the new repository's URL and closes the issue. If the form has a problem, it comments the error and removes `create-repo`. Edit the issue, then add the label again.
+2. **If you have write access** to this repository, the workflow starts as soon as the issue is created.
+   **Otherwise** a maintainer reviews the issue and adds the `create-repo` label. Only users with triage access or higher can add labels.
+   - This check matters because the repository is public: anyone can open an issue, and the token must not create repositories for them.
+3. The workflow comments the new repository's URL and closes the issue.
+   - If the form has a problem, it comments the error.
+   - Edit the issue to fix it: an edit by a user with write access reruns automatically. Otherwise a maintainer adds `create-repo` again.
 
 ## Local dry run
 

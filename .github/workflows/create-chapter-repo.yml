@@ -74,6 +74,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
+          # Uploaded files matching the template .gitignore (e.g. *.log, build/) are not committed: report them.
+          ignored="$(git status --ignored --porcelain | sed -n 's/^!! //p')"
+          if [ -n "$ignored" ]; then
+            printf '%s\n' "$ignored" | sed 's/.*/- Not committed because `.gitignore` excludes it: `&`/' >> "$RUNNER_TEMP/meta/warnings.md"
+          fi
           git commit -q -m "Initial commit generated from ${GITHUB_REPOSITORY}#${ISSUE}"
           if ! git push -q "https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/${NAME}.git" main; then
             echo "- \`$OWNER/$NAME\` was created, but pushing the files failed. The token needs the **Contents** and **Workflows** write permissions. Delete the empty repository before retrying." > "$err"

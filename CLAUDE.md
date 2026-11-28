@@ -27,6 +27,8 @@ Chapter repositories are generated from an issue form. The pieces are `.github/I
   - `FIELDS` in `generate.py` must match the issue form's `label:` values.
   - `FOLDER_RES` must match the folder-name regexes in `validate.yml`.
   - `COPY_VERBATIM` and `COPY_FIGURE` list the template files copied into new repositories.
+  - `UPLOADS` maps the form's file fields to destination folders. `GENERATED` lists the files that uploads must never overwrite.
+- Uploaded attachments, including the contents of zip and tar archives, are committed into the new repository. This is a deliberate exception to the template's "metadata only in `data/`" rule. Path-traversal, size and symlink guards are in `UploadWriter`.
   - README text lives in `.github/repo-generator/templates/`.
 - Local dry run: `python .github/repo-generator/generate.py --event event.json --out <dir> --meta <dir>`, with `TARGET_OWNER` set and `event.json` = `{"issue": {"body": "..."}}`.
 
@@ -44,7 +46,7 @@ Chapter repositories are generated from an issue form. The pieces are `.github/I
 
 ## Data policy
 
-Large data files must never be committed. `data/` folders hold only README/YAML/JSON/MD metadata and access links. `.gitignore` contains a commented block of data-format patterns (`*.nc`, `*.h5`, `*.zarr`, `*.grib`, ...) for chapters to enable.
+Large data files must never be committed to this template repository. `data/` folders hold only README/YAML/JSON/MD metadata and access links. `.gitignore` contains a commented block of data-format patterns (`*.nc`, `*.h5`, `*.zarr`, `*.grib`, ...) for chapters to enable.
 
 ## Placeholders
 

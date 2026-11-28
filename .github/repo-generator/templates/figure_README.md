@@ -42,12 +42,12 @@ $outputs
 Language: $language
 
 $scripts
-$related
+$related$code_files
 
 ## Data sources
 
 $datasets
-
+$data_files
 
 ## Links
 

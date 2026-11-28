@@ -12,16 +12,22 @@ Local dry run:
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import mimetypes
 import os
 import re
 import shutil
 import sys
+import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 from datetime import date
 from pathlib import Path
 from string import Template
+from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # template repository root
@@ -38,7 +44,11 @@ FIELDS = {
     "fig_number": "Figure number",
     "fig_title": "Figure title",
     "description": "Figure description",
-    "image": "Figure image",
+    "figure_files": "Figure files",
+    "code_files": "Code files",
+    "input_files": "Input data files",
+    "intermediate_files": "Intermediate data files",
+    "final_files": "Final data files",
     "outputs": "Expected output image paths",
     "install": "Installation and run instructions",
     "authors": "Authors",
@@ -67,6 +77,21 @@ ORCID_RE = re.compile(r"^(?:https?://orcid\.org/)?(\d{4}-\d{4}-\d{4}-\d{3}[\dX])
 DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 IMAGE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
                "image/svg+xml": ".svg", "image/webp": ".webp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+ARCHIVE_EXTS = (".zip", ".tar.gz", ".tgz", ".tar")
+
+# Upload field -> destination folder inside the figure folder.
+UPLOADS = [
+    ("figure_files", "figure"),
+    ("code_files", "code"),
+    ("input_files", "data/input_data"),
+    ("intermediate_files", "data/intermediate_data"),
+    ("final_files", "data/final_data"),
+]
+MAX_FILE_BYTES = 100 * 1024 * 1024   # GitHub rejects pushes with files over 100 MB
+WARN_FILE_BYTES = 50 * 1024 * 1024   # GitHub warns above 50 MB
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024  # cap on everything extracted, against zip bombs
+SKIP_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 
 # Shared template files copied verbatim into every new repository.
 COPY_VERBATIM = [
@@ -80,6 +105,9 @@ COPY_VERBATIM = [
     "env/README.md",
     "src/README.md",
 ]
+# Figure-folder files written by build(); uploads never overwrite these.
+GENERATED = ["README.md", "LICENSE", "CITATION.cff", "code/code.yml",
+             "data/input_data/input_data.yml", "figure/figure.yml"]
 # Figure-folder files copied from the example figure folder.
 FIGURE_EXAMPLE = "fig99_01"
 COPY_FIGURE = [
@@ -253,25 +281,169 @@ def license_text(spdx: str, holder: str, token: str | None) -> str:
                 .replace("[fullname]", holder))
 
 
-def download_image(text: str, token: str | None, warnings: list[str]) -> tuple[bytes, str] | None:
-    m = re.search(r"""https?://[^\s)"'<>]+""", text)
-    if not m:
-        if text:
-            warnings.append("**Figure image**: no image URL found; add the figure to `figure/` by hand.")
+# ----------------------------------------------------------------------------
+# Uploaded files (issue attachments)
+# ----------------------------------------------------------------------------
+def attachment_links(text: str) -> list[tuple[str, str]]:
+    """Return (url, name hint) for each attachment or URL in a form field, in order.
+
+    GitHub inserts dropped files as `[name.zip](url)`, images as `![name](url)`
+    or `<img alt="..." src="url">`; bare URLs pasted by hand are accepted too.
+    """
+    found: list[tuple[int, str, str]] = []
+    for m in re.finditer(r"!?\[([^\]]*)\]\((https?://[^)\s]+)\)", text):
+        found.append((m.start(), m.group(2), m.group(1)))
+    for m in re.finditer(r"<img\b[^>]*>", text, flags=re.I):
+        src = re.search(r"""src\s*=\s*["']([^"']+)["']""", m.group(0))
+        alt = re.search(r"""alt\s*=\s*["']([^"']*)["']""", m.group(0))
+        if src:
+            found.append((m.start(), src.group(1), alt.group(1) if alt else ""))
+    seen = {url for _, url, _ in found}
+    for m in re.finditer(r"""https?://[^\s)"'<>\]]+""", text):
+        if m.group(0) not in seen:
+            seen.add(m.group(0))
+            found.append((m.start(), m.group(0), ""))
+    found.sort()
+    out, dedup = [], set()
+    for _, url, hint in found:
+        if url not in dedup:
+            dedup.add(url)
+            out.append((url, hint))
+    return out
+
+
+def safe_name(name: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+    return name[:150]
+
+
+def download(url: str, token: str | None) -> tuple[bytes, str]:
+    # Public attachments first; retry with the token for private repositories.
+    try:
+        return http_get(url)
+    except urllib.error.URLError as exc:
+        if not token:
+            raise RuntimeError(str(exc)) from exc
+    try:
+        return http_get(url, token)
+    except urllib.error.URLError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+def file_name(url: str, hint: str, ctype: str, default_stem: str) -> str:
+    """Pick a file name: the URL's last segment, else the link text, else a default."""
+    last = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
+    for cand in (last, hint):
+        if cand and re.search(r"\.[A-Za-z0-9]{1,8}$", cand):
+            return safe_name(cand) or default_stem
+    ext = IMAGE_TYPES.get(ctype) or mimetypes.guess_extension(ctype) or ""
+    stem = safe_name(hint) if hint and hint.lower() not in ("image", "file") else ""
+    return (stem or default_stem) + ext
+
+
+def clean_parts(name: str) -> list[str] | None:
+    """Split an archive member path; None if it is unsafe or junk."""
+    parts = [p for p in name.replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or name.startswith("/") or ".." in parts or re.match(r"^[A-Za-z]:", parts[0]):
         return None
-    url = m.group(0)
-    last_error = None
-    for tok in (None, token):  # public attachments first, then authenticated (private repos)
+    if parts[0] == "__MACOSX" or parts[-1] in SKIP_NAMES:
+        return None
+    return parts
+
+
+class UploadWriter:
+    """Writes uploaded files into the figure folder without clobbering generated ones."""
+
+    def __init__(self, fig_dir: Path, reserved: set[str], warnings: list[str]):
+        self.fig_dir = fig_dir
+        self.reserved = reserved
+        self.warnings = warnings
+        self.total = 0
+        self.written: dict[str, list[str]] = {}
+
+    def _unique(self, rel: str) -> str:
+        stem, dot, ext = rel.rpartition(".") if "." in rel.rsplit("/", 1)[-1] else (rel, "", "")
+        cand, n = rel, 1
+        while cand in self.reserved or (self.fig_dir / cand).exists():
+            cand = f"{stem}_{n}{dot}{ext}"
+            n += 1
+        return cand
+
+    def _fits(self, field: str, display: str, size: int) -> bool:
+        if size > MAX_FILE_BYTES:
+            self.warnings.append(f"**{FIELDS[field]}**: skipped `{display}` ({size // 2**20} MB): "
+                                 "GitHub doesn't accept files over 100 MB. Link to it from **Input data sources** instead.")
+            return False
+        if self.total + size > MAX_TOTAL_BYTES:
+            self.warnings.append(f"**{FIELDS[field]}**: skipped `{display}`: uploads exceed the 1 GB total limit.")
+            return False
+        return True
+
+    def add(self, field: str, dest: str, parts: list[str], data: bytes) -> None:
+        display = "/".join(parts)
+        if not self._fits(field, display, len(data)):
+            return
+        if len(data) > WARN_FILE_BYTES:
+            self.warnings.append(f"**{FIELDS[field]}**: `{display}` is {len(data) // 2**20} MB; consider Git LFS or external storage.")
+        wanted = "/".join([dest] + [safe_name(p) or "_" for p in parts])
+        rel = self._unique(wanted)
+        if rel != wanted:
+            self.warnings.append(f"**{FIELDS[field]}**: `{wanted}` already exists, saved as `{rel}`.")
+        path = self.fig_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        self.total += len(data)
+        self.written.setdefault(dest, []).append(rel)
+
+    def add_archive(self, field: str, dest: str, name: str, data: bytes) -> None:
+        members: list[tuple[list[str], int, Callable[[], bytes]]] = []
         try:
-            data, ctype = http_get(url, tok)
-        except urllib.error.URLError as exc:
-            last_error = exc
-            continue
-        if ctype in IMAGE_TYPES:
-            return data, IMAGE_TYPES[ctype]
-        last_error = f"unexpected content type `{ctype}`"
-    warnings.append(f"**Figure image**: couldn't download <{url}> ({last_error}); add the figure to `figure/` by hand.")
-    return None
+            if name.lower().endswith(".zip"):
+                zf = zipfile.ZipFile(io.BytesIO(data))
+                for info in zf.infolist():
+                    parts = None if info.is_dir() else clean_parts(info.filename)
+                    if parts:
+                        members.append((parts, info.file_size, lambda i=info: zf.read(i)))
+            else:
+                tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
+                for m in tf.getmembers():
+                    parts = clean_parts(m.name) if m.isfile() else None  # no links/devices
+                    if parts:
+                        members.append((parts, m.size, lambda m=m: tf.extractfile(m).read()))
+        except (zipfile.BadZipFile, tarfile.TarError, OSError) as exc:
+            self.warnings.append(f"**{FIELDS[field]}**: couldn't open archive `{name}` ({exc}).")
+            return
+        if not members:
+            self.warnings.append(f"**{FIELDS[field]}**: archive `{name}` contains no files.")
+            return
+        # A zipped folder usually wraps everything in one top-level directory: drop it,
+        # so `code.zip` containing `code/plot.py` lands at `code/plot.py`, not `code/code/plot.py`.
+        tops = {p[0] for p, _, _ in members}
+        if len(tops) == 1 and all(len(p) > 1 for p, _, _ in members):
+            members = [(p[1:], s, r) for p, s, r in members]
+        for parts, size, read in members:
+            if not self._fits(field, "/".join(parts), size):
+                continue  # checked before reading, so oversized members are never decompressed
+            self.add(field, dest, parts, read())
+
+    def add_field(self, field: str, dest: str, text: str, token: str | None, default_stem: str) -> None:
+        links = attachment_links(text)
+        if text and not links:
+            self.warnings.append(f"**{FIELDS[field]}**: no uploaded file or URL found.")
+        for url, hint in links:
+            try:
+                data, ctype = download(url, token)
+            except RuntimeError as exc:
+                self.warnings.append(f"**{FIELDS[field]}**: couldn't download <{url}> ({exc}); add it to `{dest}/` by hand.")
+                continue
+            if ctype == "text/html":
+                self.warnings.append(f"**{FIELDS[field]}**: <{url}> is a web page, not a file; skipped.")
+                continue
+            name = file_name(url, hint, ctype, default_stem)
+            if name.lower().endswith(ARCHIVE_EXTS):
+                self.add_archive(field, dest, name, data)
+            else:
+                self.add(field, dest, [name], data)
 
 
 # ----------------------------------------------------------------------------
@@ -348,7 +520,8 @@ def code_yml(v: dict) -> str:
 
 
 def input_data_yml(v: dict) -> str:
-    out = ["# Input data sources (metadata only: never commit the datasets themselves).",
+    out = ["# Input data sources. Uploaded input files, if any, sit next to this file;",
+           "# datasets too large for GitHub (100 MB per file) are documented here by link only.",
            "# Each entry follows the schema of data/intermediate_data/intermediate_data.yml.",
            ""]
     out.append("datasets:" if v["datasets"] else "datasets: []")
@@ -369,12 +542,14 @@ def input_data_yml(v: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def figure_yml(v: dict, image: str | None) -> str:
+def figure_yml(v: dict, image: str | None, files: list[str]) -> str:
     out = ["figure:",
            f"  number: {q(v['fig_number'])}",
            f"  title: {q(v['fig_title'])}",
            f"  chapter: {v['chapter']}",
            f"  file: {q(image or '')}"]
+    out.append("  files:" if files else "  files: []")
+    out += [f"    - {q(p)}" for p in files]
     out.append("  expected_output_paths:" if v["outputs"] else "  expected_output_paths: []")
     out += [f"    - {q(p)}" for p in v["outputs"]]
     return "\n".join(out) + "\n"
@@ -396,17 +571,31 @@ def build(v: dict, owner: str, out: Path, token: str | None, warnings: list[str]
     (fig / "code").mkdir(parents=True)
     (fig / "figure").mkdir(parents=True)
 
-    image_rel = None
-    img = download_image(v["image"], token, warnings)
-    if img:
-        image_rel = f"figure/{v['folder']}{img[1]}"
-        (fig / image_rel).write_bytes(img[0])
+    # Uploaded files go in first; GENERATED paths are reserved so an upload named
+    # e.g. README.md is saved as README_1.md instead of being overwritten below.
+    uploads = UploadWriter(fig, set(GENERATED) | set(COPY_FIGURE), warnings)
+    for field, dest in UPLOADS:
+        uploads.add_field(field, dest, v[field], token, default_stem=v["folder"])
+    figure_files = uploads.written.get("figure", [])
+    image_rel = next((p for p in sorted(figure_files, key=lambda p: (p.count("/"), figure_files.index(p)))
+                      if Path(p).suffix.lower() in IMAGE_EXTS), None)
+    if v["figure_files"] and not image_rel:
+        warnings.append("**Figure files**: no image found for the README preview; add one to `figure/` by hand.")
 
     (fig / "LICENSE").write_text(license_text(v["license"], v["holder"], token), encoding="utf-8")
     (fig / "CITATION.cff").write_text(citation_cff(v, owner), encoding="utf-8")
     (fig / "code" / "code.yml").write_text(code_yml(v), encoding="utf-8")
     (fig / "data" / "input_data" / "input_data.yml").write_text(input_data_yml(v), encoding="utf-8")
-    (fig / "figure" / "figure.yml").write_text(figure_yml(v, image_rel), encoding="utf-8")
+    (fig / "figure" / "figure.yml").write_text(figure_yml(v, image_rel, figure_files), encoding="utf-8")
+
+    def file_list(dest: str) -> str:
+        return bullets([f"[`{p}`](./{urllib.parse.quote(p)})" for p in uploads.written.get(dest, [])], "")
+
+    code_files = file_list("code")
+    data_files = "\n\n".join(
+        f"Files in `{dest}/`:\n\n{lst}"
+        for dest in ("data/input_data", "data/intermediate_data", "data/final_data")
+        if (lst := file_list(dest)))
 
     scripts = bullets([f"{link(n, p)}: {d}" if d else link(n, p) for n, p, d in v["scripts"]],
                       "_No scripts listed yet. Document them in [`code/code.yml`](./code/code.yml)._")
@@ -431,7 +620,9 @@ def build(v: dict, owner: str, out: Path, token: str | None, warnings: list[str]
         outputs=bullets([f"`{p}`" for p in v["outputs"]], "_Not provided yet._"),
         language=v["language"], scripts=scripts,
         related=f"\nRelated repositories:\n\n{related}\n" if related else "",
-        datasets=datasets, links=links, license=v["license"],
+        code_files=f"\nFiles in `code/`:\n\n{code_files}\n" if code_files else "",
+        datasets=datasets, data_files=f"\n{data_files}\n" if data_files else "",
+        links=links, license=v["license"],
     ), encoding="utf-8")
 
     thumb = f"![{v['folder']}](./{v['folder']}/{image_rel})" if image_rel else ""

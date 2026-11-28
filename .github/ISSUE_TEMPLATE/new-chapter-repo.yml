@@ -15,6 +15,13 @@ body:
 
         **Table fields** take one entry per line, with columns separated by `|`. Blank lines and lines starting with `#` are ignored.
 
+        **File fields**: GitHub can't take a folder by drag and drop. Zip the folder first:
+        - Windows: right-click the folder → *Compress to ZIP file* (or *Send to → Compressed (zipped) folder*)
+        - macOS: right-click → *Compress*
+
+        Then drop the `.zip` into the field. It is unpacked into the matching folder of the new repository with its structure intact.
+        Wait until the upload finishes, when a link appears in the box, before you submit.
+
   # ---------------- Repository ----------------
   - type: input
     attributes:
@@ -75,8 +82,11 @@ body:
       required: true
   - type: textarea
     attributes:
-      label: Figure image
-      description: Drag and drop the figure image here (PNG, JPG, GIF or SVG), or paste a direct URL to it.
+      label: Figure files
+      description: |
+        Saved to `figure/`. Drag and drop the figure image(s) here. The first image becomes the README preview.
+        For several files or a folder, zip it first and drop the `.zip` here.
+        The folder structure inside it is kept, and a single top-level folder is dropped.
   - type: textarea
     attributes:
       label: Expected output image paths
@@ -142,6 +152,12 @@ body:
       default: 0
   - type: textarea
     attributes:
+      label: Code files
+      description: |
+        Saved to `code/`. Zip your code folder and drop the `.zip` here: GitHub doesn't accept most source-file
+        types (such as `.py` or `.R`) as direct attachments.
+  - type: textarea
+    attributes:
       label: Scripts
       description: "One script per line: `name | path or URL | description`."
       placeholder: |
@@ -157,9 +173,28 @@ body:
   - type: textarea
     attributes:
       label: Input data sources
-      description: "One dataset per line: `name | license | download URL | documentation URL | organization | contact`. Never attach data files."
+      description: "One dataset per line: `name | license | download URL | documentation URL | organization | contact`. Use this for large or third-party datasets that shouldn't be copied into the repository."
       placeholder: |
         HadCRUT5 | Open Government Licence | https://www.metoffice.gov.uk/hadobs/hadcrut5/ | https://www.metoffice.gov.uk/hadobs/hadcrut5/data/HadCRUT.5.0.2.0/download.html | Met Office Hadley Centre |
+
+  - type: markdown
+    attributes:
+      value: |
+        **Data files** below are committed to the new repository, in `data/input_data/`, `data/intermediate_data/` and `data/final_data/`.
+        - GitHub accepts attachments up to 25 MB each. Files over 100 MB, including files inside a zip, are skipped.
+        - Check that each dataset's license allows redistribution. Document large or restricted data by link in **Input data sources** instead.
+  - type: textarea
+    attributes:
+      label: Input data files
+      description: Saved to `data/input_data/`. Drop files here (`.csv`, `.json`, `.txt` and so on), or a `.zip` for several files, a folder or other formats such as `.nc`.
+  - type: textarea
+    attributes:
+      label: Intermediate data files
+      description: Saved to `data/intermediate_data/`. Drop files or a `.zip` here.
+  - type: textarea
+    attributes:
+      label: Final data files
+      description: Saved to `data/final_data/`. These are the data directly shown in the figure. Drop files or a `.zip` here.
 
   # ---------------- Links ----------------
   - type: textarea

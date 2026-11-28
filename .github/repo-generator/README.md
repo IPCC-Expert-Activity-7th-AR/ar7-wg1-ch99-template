@@ -20,7 +20,33 @@ Issue form ──► maintainer adds `create-repo` label ──► create-chapte
   - `LICENSE`: text from the GitHub licenses API, with the year and copyright holder filled in.
   - `code/code.yml`
   - `data/input_data/input_data.yml`: one entry per input dataset, using the `intermediate_data.yml` schema.
-  - `figure/figure.yml`, plus the figure image if it could be downloaded.
+  - `figure/figure.yml`.
+  - The files uploaded in the form. The figure README links each uploaded file.
+
+## Uploaded files
+
+Each file field of the form has a destination folder inside the figure folder:
+
+| Form field | Saved to |
+|---|---|
+| Figure files | `figure/` (the first image becomes the README preview) |
+| Code files | `code/` |
+| Input data files | `data/input_data/` |
+| Intermediate data files | `data/intermediate_data/` |
+| Final data files | `data/final_data/` |
+
+- **Folders and many files:** GitHub can't take a folder by drag and drop, and it rejects most source-file types (`.py`, `.R`, `.nc` and so on) as attachments. Zip them and drop the `.zip`.
+  - Archives (`.zip`, `.tar.gz`, `.tgz`, `.tar`) are unpacked into the destination folder, and their folder structure is kept.
+  - If an archive has a single top-level folder, that folder is dropped: `code.zip` containing `code/plot.py` becomes `code/plot.py`.
+- **Safety:** these entries are skipped:
+  - paths that would escape the destination (`..` or absolute paths)
+  - symlinks
+  - `__MACOSX/` and `.DS_Store`
+  - files over 100 MB, GitHub's hard limit (files over 50 MB get a warning)
+  - anything beyond 1 GB extracted in total
+- **Name conflicts:** an upload never overwrites a generated file such as `README.md`, `code/code.yml` or `figure/figure.yml`. It is saved with a `_1` suffix instead, and the issue comment says so.
+- **Ignored files:** uploads that match the new repository's `.gitignore` (`*.log`, `build/`, ...) aren't committed. They are listed in the issue comment.
+- **Private repositories:** attachments are downloaded without a token first, then with the workflow token. Attachments on a *private* template repository may still fail to download. They are reported in the issue comment so you can add them by hand.
 
 The generator's own files (this folder, the issue form, and `create-chapter-repo.yml`) are not copied.
 

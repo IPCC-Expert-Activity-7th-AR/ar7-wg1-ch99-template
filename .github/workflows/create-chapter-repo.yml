@@ -1,0 +1,120 @@
+name: Create chapter repository
+
+# A maintainer approves a "New chapter repository" issue by adding the `create-repo` label.
+# Only users with triage access or higher can add labels, so this is the approval gate:
+# never switch the trigger to `opened`, or anyone could create repositories with the token.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: create-chapter-repo-${{ github.event.issue.number }}
+
+jobs:
+  create:
+    if: >-
+      github.event.label.name == 'create-repo' &&
+      contains(github.event.issue.labels.*.name, 'new-repo-request')
+    runs-on: ubuntu-latest
+    env:
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render repository from the issue form
+        id: gen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_OWNER: ${{ vars.TARGET_OWNER || github.repository_owner }}
+        run: >-
+          python3 .github/repo-generator/generate.py
+          --event "$GITHUB_EVENT_PATH"
+          --out "$RUNNER_TEMP/new-repo"
+          --meta "$RUNNER_TEMP/meta"
+
+      - name: Validate the rendered figure folder
+        working-directory: ${{ runner.temp }}/new-repo
+        run: |
+          # Run the exact check the new repository will run on push (yq is preinstalled on ubuntu runners).
+          yq '.jobs["validate-structure"].steps[] | select(.name == "Validate figure folders") | .run' \
+            .github/workflows/validate.yml > "$RUNNER_TEMP/validate.sh"
+          if ! bash "$RUNNER_TEMP/validate.sh"; then
+            echo "- The generated repository failed the folder-structure check. See the workflow log." > "$RUNNER_TEMP/meta/error.md"
+            exit 1
+          fi
+
+      - name: Create repository and push
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATOR_TOKEN }}
+          OWNER: ${{ steps.gen.outputs.owner }}
+          NAME: ${{ steps.gen.outputs.name }}
+          VISIBILITY: ${{ steps.gen.outputs.visibility }}
+          DESCRIPTION: ${{ steps.gen.outputs.description }}
+        run: |
+          set -euo pipefail
+          err="$RUNNER_TEMP/meta/error.md"
+          if [ -z "$GH_TOKEN" ]; then
+            echo "- The \`REPO_CREATOR_TOKEN\` secret isn't set in ${GITHUB_REPOSITORY}." > "$err"
+            exit 1
+          fi
+          if gh repo view "$OWNER/$NAME" >/dev/null 2>&1; then
+            echo "- Repository \`$OWNER/$NAME\` already exists. Change **Repository name** in the issue, then add the \`create-repo\` label again." > "$err"
+            exit 1
+          fi
+          if ! gh repo create "$OWNER/$NAME" "--$VISIBILITY" --description "$DESCRIPTION"; then
+            echo "- Creating \`$OWNER/$NAME\` failed. Check that \`REPO_CREATOR_TOKEN\` can create repositories under \`$OWNER\`." > "$err"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/new-repo"
+          git init -q -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Initial commit generated from ${GITHUB_REPOSITORY}#${ISSUE}"
+          if ! git push -q "https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/${NAME}.git" main; then
+            echo "- \`$OWNER/$NAME\` was created, but pushing the files failed. The token needs the **Contents** and **Workflows** write permissions. Delete the empty repository before retrying." > "$err"
+            exit 1
+          fi
+
+      - name: Report success
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ steps.gen.outputs.owner }}
+          NAME: ${{ steps.gen.outputs.name }}
+        run: |
+          {
+            echo "Created **https://github.com/${OWNER}/${NAME}**."
+            if [ -f "$RUNNER_TEMP/meta/warnings.md" ]; then
+              echo
+              echo "Things to finish by hand:"
+              echo
+              cat "$RUNNER_TEMP/meta/warnings.md"
+            fi
+          } > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+          gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --reason completed
+
+      - name: Report failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "Repository creation failed."
+            echo
+            if [ -f "$RUNNER_TEMP/meta/error.md" ]; then
+              cat "$RUNNER_TEMP/meta/error.md"
+            else
+              echo "- Unexpected error: see the [workflow run]($RUN_URL)."
+            fi
+            echo
+            echo "Edit the issue to fix this, then add the \`create-repo\` label again."
+          } > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label create-repo

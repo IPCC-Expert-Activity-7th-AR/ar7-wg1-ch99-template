@@ -1,0 +1,170 @@
+# Issue form that drives .github/workflows/create-chapter-repo.yml.
+# The `label:` values below are parsed by .github/repo-generator/generate.py (see FIELDS there).
+# If you rename a label here, rename it there too.
+name: New chapter repository
+description: Request a new AR7 WG1 chapter repository generated from this template
+title: "[New repo] "
+labels: ["new-repo-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Fill in this form to generate a new repository that follows the chapter template.
+        After you submit it, a maintainer reviews the request and adds the `create-repo` label, which creates the repository.
+        To fix a mistake after a failed run, edit this issue and ask a maintainer to add `create-repo` again.
+
+        **Table fields** take one entry per line, with columns separated by `|`. Blank lines and lines starting with `#` are ignored.
+
+  # ---------------- Repository ----------------
+  - type: input
+    attributes:
+      label: Repository name
+      description: Letters, digits, `.`, `_` and `-` only.
+      placeholder: ar7-wg1-ch03
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Visibility
+      options:
+        - public
+        - private
+      default: 0
+    validations:
+      required: true
+
+  # ---------------- Chapter ----------------
+  - type: input
+    attributes:
+      label: Chapter number
+      placeholder: "3"
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Chapter title
+      placeholder: Human influence on the climate system
+    validations:
+      required: true
+
+  # ---------------- Figure ----------------
+  - type: input
+    attributes:
+      label: Figure folder name
+      description: |
+        Final name `figXX_YY` (e.g. `fig03_04`) or temporary name `figXX_<descriptive_name>` in lowercase (e.g. `fig03_surface_temp_anomaly`). XX must equal the chapter number.
+      placeholder: fig03_04
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Figure number
+      placeholder: "3.4"
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Figure title
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Figure description
+      description: What the figure shows, which datasets or models it uses, the time period it covers, and its key features.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Figure image
+      description: Drag and drop the figure image here (PNG, JPG, GIF or SVG), or paste a direct URL to it.
+  - type: textarea
+    attributes:
+      label: Expected output image paths
+      description: The paths of the output files the code produces, one per line (several for multi-panel figures).
+      placeholder: |
+        recipe_xxx_YYYYMMDD_HHMMSS/plots/fig_3_4/gsat_Global_multimodel_anom_1850-2020.eps
+  - type: textarea
+    attributes:
+      label: Installation and run instructions
+      description: Markdown. How to set up the environment and run the code that generates the figure.
+
+  # ---------------- Citation & license ----------------
+  - type: textarea
+    attributes:
+      label: Authors
+      description: "One author per line: `Family name | Given names | Affiliation | ORCID` (ORCID is optional)."
+      placeholder: |
+        Hong | Mai | IPCC WGI TSU, France | 0009-0005-5453-6446
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Version
+      placeholder: 1.0.0
+  - type: input
+    attributes:
+      label: DOI
+      description: Zenodo or other DOI, without the `https://doi.org/` prefix. Leave this empty if you don't have one yet.
+      placeholder: 10.5281/zenodo.1234567
+  - type: input
+    attributes:
+      label: Keywords
+      description: Comma-separated. IPCC, AR7, WG1 and figure are always added.
+      placeholder: surface temperature, CMIP6
+  - type: dropdown
+    attributes:
+      label: License
+      options:
+        - Apache-2.0
+        - MIT
+        - BSD-3-Clause
+        - CC-BY-4.0
+        - CC0-1.0
+      default: 0
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Copyright holder
+      description: The name written into the LICENSE copyright line. If empty, the authors' names are used.
+
+  # ---------------- Code ----------------
+  - type: dropdown
+    attributes:
+      label: Code language
+      options:
+        - Python
+        - R
+        - Julia
+        - NCL
+        - MATLAB
+        - Other
+      default: 0
+  - type: textarea
+    attributes:
+      label: Scripts
+      description: "One script per line: `name | path or URL | description`."
+      placeholder: |
+        plot_fig3_4.py | https://github.com/ORG/REPO/blob/main/plot_fig3_4.py | Plot the figure
+  - type: textarea
+    attributes:
+      label: Related repositories
+      description: "One per line: `name | URL | relation` (e.g. Resource, Software, Dependency)."
+      placeholder: |
+        ESMValTool | https://github.com/ESMValGroup/ESMValTool | Software
+
+  # ---------------- Data ----------------
+  - type: textarea
+    attributes:
+      label: Input data sources
+      description: "One dataset per line: `name | license | download URL | documentation URL | organization | contact`. Never attach data files."
+      placeholder: |
+        HadCRUT5 | Open Government Licence | https://www.metoffice.gov.uk/hadobs/hadcrut5/ | https://www.metoffice.gov.uk/hadobs/hadcrut5/data/HadCRUT.5.0.2.0/download.html | Met Office Hadley Centre |
+
+  # ---------------- Links ----------------
+  - type: textarea
+    attributes:
+      label: Additional links
+      description: "One per line: `label | URL`."
+      placeholder: |
+        IPCC AR7 WG1 | https://www.ipcc.ch/working-group/wg1/

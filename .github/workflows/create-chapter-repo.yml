@@ -1,11 +1,15 @@
 name: Create chapter repository
 
-# A maintainer approves a "New chapter repository" issue by adding the `create-repo` label.
-# Only users with triage access or higher can add labels, so this is the approval gate:
-# never switch the trigger to `opened`, or anyone could create repositories with the token.
+# Runs for "New chapter repository" issues (label `new-repo-request`):
+#   - opened / edited: runs right away if the person who opened or edited the issue has
+#     write access (or higher) to this repository. A failed request reruns when the issue is fixed.
+#   - anyone else: a maintainer approves by adding the `create-repo` label. Adding labels
+#     needs triage access, so that is also a permission check.
+# This repository is public, so anyone can open an issue. The `authorize` job is what keeps
+# them from creating repositories with REPO_CREATOR_TOKEN: don't remove it.
 on:
   issues:
-    types: [labeled]
+    types: [opened, edited, labeled]
 
 permissions:
   contents: read
@@ -15,10 +19,54 @@ concurrency:
   group: create-chapter-repo-${{ github.event.issue.number }}
 
 jobs:
-  create:
+  authorize:
+    # The form adds `new-repo-request` when the issue is created, which fires a `labeled` event
+    # as well as `opened`. Only the `create-repo` label is meant to start a run, so the job is
+    # skipped for that one. Those skipped runs in the Actions tab are expected.
     if: >-
-      github.event.label.name == 'create-repo' &&
-      contains(github.event.issue.labels.*.name, 'new-repo-request')
+      contains(github.event.issue.labels.*.name, 'new-repo-request') &&
+      github.event.issue.state == 'open' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'create-repo')
+    runs-on: ubuntu-latest
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+    steps:
+      - name: Check who triggered the run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ github.event.action }}
+          SENDER: ${{ github.event.sender.login }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # Skip if an earlier run already finished this request (events queue up behind each other).
+          state="$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state)"
+          if [ "$state" != "open" ]; then
+            echo "Issue #$ISSUE is $state; nothing to do."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$ACTION" = "labeled" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"   # only triage+ users can add labels
+            exit 0
+          fi
+          perm="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$SENDER/permission" --jq .permission 2>/dev/null || echo none)"
+          echo "$SENDER has '$perm' permission"
+          case "$perm" in
+            admin|maintain|write)
+              echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              if [ "$ACTION" = "opened" ]; then
+                gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
+                  "Thanks! A maintainer will review this request and add the \`create-repo\` label to create the repository."
+              fi ;;
+          esac
+
+  create:
+    needs: authorize
+    if: needs.authorize.outputs.allowed == 'true'
     runs-on: ubuntu-latest
     env:
       ISSUE: ${{ github.event.issue.number }}
@@ -62,7 +110,7 @@ jobs:
             exit 1
           fi
           if gh repo view "$OWNER/$NAME" >/dev/null 2>&1; then
-            echo "- Repository \`$OWNER/$NAME\` already exists. Change **Repository name** in the issue, then add the \`create-repo\` label again." > "$err"
+            echo "- Repository \`$OWNER/$NAME\` already exists. Change **Repository name** in the issue." > "$err"
             exit 1
           fi
           if ! gh repo create "$OWNER/$NAME" "--$VISIBILITY" --description "$DESCRIPTION"; then
@@ -119,7 +167,7 @@ jobs:
               echo "- Unexpected error: see the [workflow run]($RUN_URL)."
             fi
             echo
-            echo "Edit the issue to fix this, then add the \`create-repo\` label again."
+            echo "Edit the issue to fix this. If you have write access, saving the edit reruns the request; otherwise a maintainer adds the \`create-repo\` label again."
           } > "$RUNNER_TEMP/comment.md"
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
-          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label create-repo
+          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label create-repo || true

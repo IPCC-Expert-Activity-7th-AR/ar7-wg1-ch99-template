@@ -10,8 +10,9 @@ body:
     attributes:
       value: |
         Fill in this form to generate a new repository that follows the chapter template.
-        After you submit it, a maintainer reviews the request and adds the `create-repo` label, which creates the repository.
-        To fix a mistake after a failed run, edit this issue and ask a maintainer to add `create-repo` again.
+        If you have write access to this repository, the repository is created as soon as you submit the form, and the result is posted as a comment.
+        If the run fails, edit this issue to fix the problem: saving the edit runs it again.
+        Without write access, a maintainer reviews the request and adds the `create-repo` label to create it.
 
         **Table fields** take one entry per line, with columns separated by `|`. Blank lines and lines starting with `#` are ignored.
 

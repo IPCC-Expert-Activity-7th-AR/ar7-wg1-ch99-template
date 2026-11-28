@@ -20,8 +20,11 @@ To check locally, run the workflow's `run:` script from the repo root with bash 
 
 Chapter repositories are generated from an issue form. The pieces are `.github/ISSUE_TEMPLATE/new-chapter-repo.yml`, `.github/workflows/create-chapter-repo.yml` and `.github/repo-generator/`; see that folder's README for setup.
 
-- A maintainer approves a request by adding the `create-repo` label. The workflow then runs `generate.py` (stdlib-only Python), checks the output with the `validate.yml` script, creates the repository with the `REPO_CREATOR_TOKEN` secret, and comments the result on the issue.
-- The trigger must stay label-based (`issues: labeled`), because labeling is the approval gate for using the token.
+- The workflow triggers on `issues: opened, edited, labeled`.
+  - An `authorize` job lets the run proceed when the event sender has write+ permission, checked with the collaborator-permission API. It also proceeds when the `create-repo` label is added, since labeling needs triage access.
+  - The `create` job then runs `generate.py` (stdlib-only Python), checks the output with the `validate.yml` script, creates the repository with the `REPO_CREATOR_TOKEN` secret, and comments the result on the issue.
+- The repository is public, so `authorize` is the only thing stopping anyone who can open an issue from using the token. Don't remove it.
+  - Don't gate on `author_association` either: it shows `NONE` for private org members.
 - The issue body is untrusted. It is only read by `generate.py` from the event file, never interpolated into shell commands.
 - Coupling to keep in sync:
   - `FIELDS` in `generate.py` must match the issue form's `label:` values.
